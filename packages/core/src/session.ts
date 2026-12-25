@@ -64,6 +64,7 @@ import { SessionModelTransport } from "./session/model-transport.js"
 import { aiClient } from "./effect/app-node-platform.js"
 import { Snapshot } from "./snapshot.js"
 import { Session } from "./session/session.js"
+import { SessionStopTree } from "./session/stop-tree.js"
 import { SessionDiff, TurnRangeError } from "./session/diff.js"
 import { LocationServiceMap } from "./location-service-map.js"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -265,6 +266,10 @@ export interface Interface {
     sessionID: SessionSchema.ID,
   ) => Effect.Effect<void, NotFoundError | ClosedError | SessionRunner.RunError>
   readonly interrupt: (sessionID: SessionSchema.ID, options?: { readonly resume?: boolean }) => Effect.Effect<boolean>
+  readonly interruptTree: (
+    sessionID: SessionSchema.ID,
+    options?: { readonly resume?: boolean },
+  ) => Effect.Effect<boolean>
   readonly synthetic: (
     input: Parameters<Session.Handle["synthetic"]>[0] & { sessionID: SessionSchema.ID },
   ) => ReturnType<Session.Handle["synthetic"]>
@@ -599,6 +604,18 @@ const layer = Layer.effect(
       resume: sessions.operations.resume,
       synthetic: (input) => sessions.operations.synthetic(input.sessionID, input),
       interrupt: sessions.operations.interrupt,
+      interruptTree: Effect.fn("Session.interruptTree")(function* (sessionID, options) {
+        // Stop the root before its descendants so it cannot start new subagents while they are being stopped.
+        // Defer resume until the tree is stopped for the same reason.
+        const interrupted = yield* result.interrupt(sessionID)
+        const children = yield* result.list({ parentID: sessionID, limit: 1000 }).pipe(Effect.orDie)
+        if (children.data.length > 0) {
+          const { stopTree } = SessionStopTree.make(result, jobs)
+          yield* Effect.forEach(children.data, (child) => stopTree(child.id), { discard: true })
+        }
+        if (options?.resume) yield* result.interrupt(sessionID, { resume: true })
+        return interrupted
+      }),
       revert: {
         stage: (input) =>
           sessions.operations.revert.stage(input.sessionID, {

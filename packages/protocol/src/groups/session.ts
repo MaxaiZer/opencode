@@ -866,7 +866,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
           identifier: "session.interrupt",
           summary: "Interrupt session execution",
           description:
-            "Stop the session's agent if it is running in this server process; interrupted=false means nothing was running. With resume=true it continues with pending steer items, compaction and moves, while queued messages keep waiting.",
+            "Stop the session's agent if it is running in this server process, along with all of its child sessions and their background work; interrupted=false means the root session was not running. With resume=true it continues with pending steer items, compaction and moves, while queued messages keep waiting.",
         }),
       ),
     )

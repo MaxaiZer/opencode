@@ -728,6 +728,89 @@ describe("agent()", () => {
   )
 })
 
+describe("root interrupt", () => {
+  e2e.live("stops active subagents when the root is idle", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const implementation = h.implementation
+      if (implementation === undefined) throw new Error("agent() is not registered")
+      const execution: Parameters<CodeModeAgents.Implementation["llm"]>[1] = {
+        sessionID: h.parent.id,
+        agent: Agent.ID.make("build"),
+        messageID: SessionMessage.ID.make("msg_root_interrupt_idle"),
+        id: CallID.make("call_root_interrupt_idle"),
+        progress: () => Effect.void,
+        tool: noToolCalls,
+        signal: new AbortController().signal,
+      }
+      const started = yield* Deferred.make<void>()
+      yield* h.llm.push(Stream.fromEffect(Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))))
+      const data = yield* implementation.agent.start(
+        { prompt: "Hang until interrupted", agent: "reviewer" },
+        execution,
+      )
+      const childID = Session.ID.make(data.childSessionID)
+      yield* Deferred.await(started)
+      yield* h.jobs.start({
+        id: "sh_root_interrupt_child",
+        type: "shell",
+        recovery: {
+          kind: "shell",
+          sessionID: childID,
+          shellID: "sh_root_interrupt_child",
+          command: "sleep 60",
+        },
+        background: true,
+        run: Effect.never,
+      })
+      expect((yield* h.sessions.active).has(childID)).toBe(true)
+      expect(yield* h.jobs.backgroundJobs).toHaveLength(1)
+
+      expect(yield* h.sessions.interruptTree(h.parent.id)).toBe(false)
+      expect(yield* h.sessions.active).toEqual(new Set())
+      expect(yield* h.jobs.backgroundJobs).toEqual([])
+    }),
+  )
+
+  e2e.live("interrupts an active root and its active subagent", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const implementation = h.implementation
+      if (implementation === undefined) throw new Error("agent() is not registered")
+      const rootStarted = yield* Deferred.make<void>()
+      const childStarted = yield* Deferred.make<void>()
+      yield* h.llm.serve(
+        script({
+          build: [Stream.fromEffect(Deferred.succeed(rootStarted, undefined).pipe(Effect.andThen(Effect.never)))],
+          reviewer: [Stream.fromEffect(Deferred.succeed(childStarted, undefined).pipe(Effect.andThen(Effect.never)))],
+        }),
+      )
+      yield* h.sessions.prompt({ sessionID: h.parent.id, text: "Work" })
+      yield* Deferred.await(rootStarted)
+      const execution: Parameters<CodeModeAgents.Implementation["llm"]>[1] = {
+        sessionID: h.parent.id,
+        agent: Agent.ID.make("build"),
+        messageID: SessionMessage.ID.make("msg_root_interrupt_active"),
+        id: CallID.make("call_root_interrupt_active"),
+        progress: () => Effect.void,
+        tool: noToolCalls,
+        signal: new AbortController().signal,
+      }
+      const data = yield* implementation.agent.start(
+        { prompt: "Hang until interrupted", agent: "reviewer" },
+        execution,
+      )
+      const childID = Session.ID.make(data.childSessionID)
+      yield* Deferred.await(childStarted)
+      expect(yield* h.sessions.active).toEqual(new Set([h.parent.id, childID]))
+
+      expect(yield* h.sessions.interruptTree(h.parent.id, { resume: true })).toBe(true)
+      yield* h.sessions.wait(h.parent.id)
+      expect(yield* h.sessions.active).toEqual(new Set())
+    }),
+  )
+})
+
 describe("llm()", () => {
   e2e.live("keeps provider routing and usage without running session prompt hooks", () =>
     Effect.gen(function* () {
